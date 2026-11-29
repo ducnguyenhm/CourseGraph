@@ -7,6 +7,7 @@ computed over them. Deciding whether a student *satisfies* a requirement is
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
@@ -47,16 +48,27 @@ def _check_spec(rule: str, spec: dict, has_children: bool) -> None:
         return
     if has_children:
         raise ValueError(f"{rule} cannot have children")
+    def whole_n() -> None:
+        # `n` becomes a range() of slots; "2" or 2.5 would only fail there.
+        n = spec["n"]
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise ValueError(f"{rule} n must be a whole number of at least 1, got {n!r}")
+
     if rule == "specific_course":
         need("course_id")
     elif rule == "n_from_set":
         need("n")
+        whole_n()
         if "courses" not in spec and "subject" not in spec:
             raise ValueError("n_from_set needs 'courses' or 'subject'")
     elif rule == "credit_minimum":
         need("credits")
+        c = spec["credits"]
+        if isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c <= 0:
+            raise ValueError(f"credit_minimum credits must be a positive number, got {c!r}")
     elif rule == "attribute_count":
         need("n", "attribute")
+        whole_n()
         if spec.get("distinct_group") and not spec.get("exclusive"):
             raise ValueError("distinct_group only applies to an exclusive attribute_count")
     if spec.get("scope", "record") not in ("record", "program"):

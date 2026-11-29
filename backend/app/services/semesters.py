@@ -36,6 +36,7 @@ from app.services.requirements import (
     Entry,
     Outcome,
     _counts,
+    _group_of,
     allocates,
 )
 
@@ -159,7 +160,10 @@ def terms_between(current: str | None, graduation: str) -> int:
     if current is None:
         return 0
     first = next_primary(current)
-    return max(0, term_index(graduation) - term_index(first) + 1)
+    # `term_index` numbers a Winter Term with its spring, but a January
+    # graduation comes before that spring: the last semester is the fall.
+    last = f"{int(graduation[:4]) - 1}FA" if graduation[4:] == "WI" else graduation
+    return max(0, term_index(last) - term_index(first) + 1)
 
 
 # -- the estimate ------------------------------------------------------------
@@ -209,18 +213,28 @@ class Estimator:
             bool(info and info.stub), self._credits(cid), cid,
         )
 
-    def _pick(self, options: Iterable[str], k: int, used: set[str], reason: str) -> int:
+    def _pick(
+        self, options: Iterable[str], k: int, used: set[str], reason: str,
+        subjects: set[str] | None = None,
+    ) -> int:
         """Pick up to k courses one at a time, re-ranking after each: a pick
-        brings its prerequisites, which may make the next pick free."""
+        brings its prerequisites, which may make the next pick free.
+        subjects: for a distinct-subject group, the subjects it already has;
+        picks skip them and add their own."""
         options = [c for c in options if self.orderer.place(c).round < UNREACHABLE]
         picked = 0
         while picked < k:
-            left = [c for c in options if c not in used]
+            left = [
+                c for c in options
+                if c not in used and (subjects is None or c.split("-")[0] not in subjects)
+            ]
             if not left:
                 break
             c = min(left, key=self._rank)
             self._add(c, "chosen", reason)
             used.add(c)
+            if subjects is not None:
+                subjects.add(c.split("-")[0])
             picked += 1
         return picked
 
@@ -228,6 +242,18 @@ class Estimator:
         # Within a program a course counts once; across programs it may count
         # toward each.
         used = {a.program_id: set(a.applied) for a in audits}
+        # Exploratory Foundations: the six AH/SM/SS credits come from six
+        # different subjects, so two CSC courses cannot both be picked for
+        # Science and Mathematics, nor one in a subject the record already
+        # uses there. Keyed by program and group; other groups are separate.
+        group_subjects: dict[tuple[str, object], set[str]] = {}
+        for audit in audits:
+            for leaf in audit.leaves():
+                g = _group_of(leaf)
+                if g is not None:
+                    group_subjects.setdefault((audit.program_id, g), set()).update(
+                        c.split("-")[0] for c in leaf.applied
+                    )
         choices: list[tuple[int, int, Audit, Outcome, int]] = []
         later: list[tuple[Audit, Outcome]] = []
         for i, audit in enumerate(audits):
@@ -257,7 +283,9 @@ class Estimator:
         # and count it twice instead of adding another.
         for _, _, audit, leaf, missing in sorted(choices, key=lambda t: (t[0], t[1])):
             reason = f"{audit.program_id}: {leaf.label}"
-            picked = self._pick(leaf.options, missing, used[audit.program_id], reason)
+            g = _group_of(leaf)
+            subjects = group_subjects.get((audit.program_id, g)) if g is not None else None
+            picked = self._pick(leaf.options, missing, used[audit.program_id], reason, subjects)
             self.unnamed += [Need(None, 1.0, "unnamed", [reason]) for _ in range(missing - picked)]
 
         for audit, leaf in later:

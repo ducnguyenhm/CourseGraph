@@ -38,6 +38,7 @@ UNREACHABLE = 10**6
 # MATH-495 has no course prerequisite, only senior standing; without this it
 # would sort into round one.
 STANDING_ROUNDS = {"first_year": 0, "sophomore": 2, "junior": 4, "senior": 6}
+_LEVELS = sorted(STANDING_ROUNDS, key=STANDING_ROUNDS.get)
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,9 @@ class Placement:
     # The assumed path relies on someone's permission. A plan should not count
     # on consent, so such a path is only taken when there is no other.
     via_consent: bool = False
+    # The last round the course may sit in: CSC 197 is first-years only, so a
+    # student past their second semester cannot take it at all.
+    latest: int = UNREACHABLE
 
 
 @dataclass
@@ -86,23 +90,42 @@ class Orderer:
         self.done = frozenset(done)
         self.terms_elapsed = terms_elapsed
         self._memo: dict[str, Placement] = {}
-        self._in_progress: set[str] = set()
+        # Courses being placed, by depth on the stack, and for each frame the
+        # shallowest of them it ran into again.
+        self._depth: dict[str, int] = {}
+        self._low: list[int] = []
 
     def place(self, course_id: str) -> Placement:
         if course_id in self.done:
             return Placement(0, frozenset(), ())
         if course_id in self._memo:
             return self._memo[course_id]
-        if course_id in self._in_progress:
+        if course_id in self._depth:
             # Only reachable through an `or` loop; that branch is never the
             # fastest, so make it lose.
+            self._low[-1] = min(self._low[-1], self._depth[course_id])
             return Placement(UNREACHABLE, frozenset(), ())
-        self._in_progress.add(course_id)
+        depth = len(self._low)
+        self._depth[course_id] = depth
+        self._low.append(UNREACHABLE)
         tree = self.trees.get(course_id)
         done = self._finish(tree, course_id) if tree else Placement(0, frozenset(), ())
-        self._in_progress.discard(course_id)
-        placement = Placement(done.round + 1, done.needs, done.assumed, done.via_consent)
-        self._memo[course_id] = placement
+        low = self._low.pop()
+        del self._depth[course_id]
+        if self._low:
+            self._low[-1] = min(self._low[-1], low)
+        if done.round + 1 > done.latest:
+            placement = Placement(UNREACHABLE, frozenset(), done.assumed)
+        else:
+            placement = Placement(done.round + 1, done.needs, done.assumed, done.via_consent)
+        # CSC-200 is "CSC 300 or CSC 150" and CSC-300 needs CSC-200. Placing
+        # CSC-200 meets CSC-300 mid-loop, with CSC-200 still a guess, so
+        # CSC-300 comes out unreachable. That answer is right for CSC-200 (it
+        # cannot come after itself) but not for CSC-300, which is placed
+        # again once CSC-200 is settled. Only a course whose loops all close
+        # at or below it is kept.
+        if low >= depth:
+            self._memo[course_id] = placement
         return placement
 
     def _finish(self, node: PrereqNode, owner: str) -> Placement:
@@ -121,6 +144,14 @@ class Orderer:
         if isinstance(node, (ConsentReq, PlacementReq)):
             return Placement(0, frozenset(), (), via_consent=True)
         if isinstance(node, StandingReq):
+            latest = UNREACHABLE
+            if node.max_level and node.max_level != _LEVELS[-1]:
+                # Round r comes after terms_elapsed + r - 1 semesters; from
+                # STANDING_ROUNDS of the next level on, the student is past
+                # max_level. Checked in `place` against the course's own
+                # round, once its prerequisites have pushed it back.
+                above = _LEVELS[_LEVELS.index(node.max_level) + 1]
+                latest = STANDING_ROUNDS[above] - self.terms_elapsed
             wait = STANDING_ROUNDS[node.min_level] - self.terms_elapsed if node.min_level else 0
             if wait > 0:
                 note = (
@@ -128,8 +159,8 @@ class Orderer:
                     if not self.terms_elapsed
                     else f"{_name(owner)}: {node.min_level} standing, so not before term {wait + 1} from now"
                 )
-                return Placement(wait, frozenset(), (note,))
-            return Placement(0, frozenset(), ())
+                return Placement(wait, frozenset(), (note,), latest=latest)
+            return Placement(0, frozenset(), (), latest=latest)
         if isinstance(node, CourseLevelReq):
             # Optimistic: the earliest qualifying courses, taken in parallel —
             # skipping ones open only by permission (CSC-396 Topics, CSC-398
@@ -162,18 +193,28 @@ class Orderer:
                 frozenset().union(*(p.needs for p in parts)),
                 tuple(a for p in parts for a in p.assumed),
                 any(p.via_consent for p in parts),
+                min(p.latest for p in parts),
             )
         if isinstance(node, OrReq):
-            parts = [self._finish(c, owner) for c in node.children]
-            # Fastest branch that does not depend on permission; ties go to
-            # the branch needing the fewest courses, then the first written.
-            best = min(parts, key=lambda p: (p.via_consent, p.round, len(p.needs)))
+            # A branch whose own standing limit has passed by the time it is
+            # met cannot be used.
+            parts = [
+                p if p.round + 1 <= p.latest else Placement(UNREACHABLE, frozenset(), ())
+                for p in (self._finish(c, owner) for c in node.children)
+            ]
+            # A branch that can be met at all, then one that does not depend
+            # on permission, then the fastest; ties go to the branch needing
+            # the fewest courses, then the first written. "CSC 231 or consent"
+            # takes consent when CSC 231 can never come first.
+            best = min(
+                parts, key=lambda p: (p.round >= UNREACHABLE, p.via_consent, p.round, len(p.needs))
+            )
             assumed = best.assumed
             if len(parts) > 1 and best.needs:
                 chosen = sorted(map(_name, best.needs - _shared(parts)))
                 if chosen:
                     assumed += (f"{_name(owner)}: assumes {', '.join(chosen)}",)
-            return Placement(best.round, best.needs, assumed, best.via_consent)
+            return Placement(best.round, best.needs, assumed, best.via_consent, best.latest)
         # none, program: no course to wait for.
         return Placement(0, frozenset(), ())
 

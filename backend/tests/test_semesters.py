@@ -340,3 +340,32 @@ def test_adding_programs_eventually_outgrows_the_degree_minimum(demo):
     r = demo(DECLARED + ["MAJOR-MATH", "MINOR-DATA"])
     assert (r.remaining_credits, r.estimate, r.feasible) == (16.5, 4, False)
     assert "still need" in r.credit_basis
+
+
+def test_winter_term_graduation_leaves_out_that_spring():
+    """Graduating in January 2027: fall 2026 is the last semester. A May Term
+    graduation still comes after its spring."""
+    assert terms_between("2025FA", "2027WI") == 2
+    assert terms_between("2025FA", "2027MY") == 3
+    assert terms_between("2027SP", "2027WI") == 0
+
+
+def _foundations_estimate(completed=()):
+    catalog = {
+        cid: CourseInfo(cid.split("-")[0], int(cid.split("-")[1]), 1.0, frozenset({"SM"}))
+        for cid in ("CSC-101", "CSC-102", "CSC-121", "MATH-101")
+    }
+    engine = Engine(Record.build([(c, "completed", None) for c in completed], catalog), catalog)
+    orderer = Orderer({c: parse(None) for c in catalog}, done=set(completed), terms_elapsed=2)
+    tree = {"rule": "attribute_count", "n": 2, "attribute": "SM", "exclusive": True,
+            "distinct_group": "foundations", "label": "Science and Mathematics"}
+    r = estimate(engine, orderer, [engine.audit("P", to_rows(tree))],
+                 current_term="2025FA", graduation="2027SP")
+    return sorted(n.course_id for n in r.needs if n.kind == "chosen")
+
+
+def test_foundations_picks_come_from_different_subjects():
+    """Two CSC courses cannot both fill Science and Mathematics, and a subject
+    the record already uses there is not picked again."""
+    assert _foundations_estimate() == ["CSC-101", "MATH-101"]
+    assert _foundations_estimate(completed=["CSC-121"]) == ["MATH-101"]

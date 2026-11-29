@@ -382,6 +382,11 @@ def test_group_of_counts_reports_no_course_totals():
         ({"rule": "attribute_count", "n": 1, "attribute": "AH", "distinct_group": "g"}, "exclusive"),
         ({"rule": "credit_minimum", "credits": 3, "scope": "major"}, "unknown scope"),
         ({"rule": "all_of", "children": []}, "no children"),
+        ({"rule": "n_from_set", "n": "2", "subject": "CSC"}, "whole number"),
+        ({"rule": "n_from_set", "n": 2.5, "subject": "CSC"}, "whole number"),
+        ({"rule": "attribute_count", "n": 0, "attribute": "AH"}, "whole number"),
+        ({"rule": "credit_minimum", "credits": "31"}, "positive number"),
+        ({"rule": "credit_minimum", "credits": float("inf")}, "positive number"),
     ],
 )
 def test_malformed_requirements_are_rejected(node, message):
@@ -499,3 +504,56 @@ def test_cs_major_and_degree_cover_every_rule_type(real):
     assert {"specific_course", "n_from_set", "credit_minimum"} <= {
         r.rule_type for r in walk(programs["MAJOR-CSC"])
     }
+
+
+# -- which course goes where ---------------------------------------------------
+
+
+def test_matching_keeps_both_completed_courses():
+    """"One of CSC 231, 236" and "one of CSC 231, 235", with 231 and 235
+    completed and 236 planned: 231 fills the first and 235 the second. Matching
+    slot by slot gave 231 to the second and left the first on planned 236."""
+    a = audit(
+        all_of(
+            {"rule": "n_from_set", "n": 1, "courses": ["CSC-231", "CSC-236"]},
+            {"rule": "n_from_set", "n": 1, "courses": ["CSC-231", "CSC-235"]},
+        ),
+        completed=["CSC-231", "CSC-235"],
+        planned=["CSC-236"],
+    )
+    assert [(c.applied, c.state) for c in a.root.children] == [
+        (["CSC-231"], "complete"),
+        (["CSC-235"], "complete"),
+    ]
+
+
+def test_competence_from_a_retake_keeps_the_retake_state():
+    """CSC 231 completed without W, retaken for W and still in progress: one
+    course on the record, but W is only in progress."""
+    taken = [("CSC-231", "completed", None, None), ("CSC-231", "in_progress", "W")]
+    engine = Engine(Record.build(taken, CATALOG), CATALOG)
+    a = engine.audit("P", rows({"rule": "attribute_count", "n": 1, "attribute": "W", "label": "W"}))
+    assert [e.course_id for e in engine.record.entries] == ["CSC-231"]
+    assert engine.record.entries[0].state == "completed"
+    assert a.root.state == "in_progress"
+
+
+def test_distinct_subject_search_stops_once_everything_is_met():
+    """Twelve completed candidates for each of AH, SM and SS are about half a
+    million combinations, past SEARCH_LIMIT. The first one already fills every
+    slot with completed courses, so nothing can beat it."""
+    catalog, taken = {}, []
+    for area, letter in (("AH", "A"), ("SM", "S"), ("SS", "T")):
+        for i in range(12):
+            cid = f"{letter}{chr(65 + i)}-101"
+            catalog[cid] = info(cid, tags={area})
+            taken.append((cid, "completed", None))
+    tree = all_of(
+        *(
+            {"rule": "attribute_count", "n": 2, "attribute": area, "exclusive": True,
+             "distinct_group": "foundations", "label": area}
+            for area in ("AH", "SM", "SS")
+        )
+    )
+    a = Engine(Record.build(taken, catalog), catalog).audit("P", rows(tree))
+    assert a.root.state == "complete"

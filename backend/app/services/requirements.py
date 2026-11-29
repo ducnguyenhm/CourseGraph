@@ -87,6 +87,13 @@ class Entry:
     number: int
     credits: float
     tags: frozenset[str]
+    # Tags met at a worse state than the course's best attempt: CSC 231
+    # completed without W and retaken for W, still in progress, carries W only
+    # in progress. (tag, state) pairs; any other tag is met at `state`.
+    tag_state: tuple[tuple[str, str], ...] = ()
+
+    def state_for(self, tag: str) -> str:
+        return dict(self.tag_state).get(tag, self.state)
 
 
 @dataclass
@@ -148,9 +155,19 @@ class Record:
 
 
 def _merge(keep: Entry, other: Entry) -> Entry:
+    """One course from two attempts, at `keep`'s (the better) state. A tag
+    only the other attempt carries keeps that attempt's state, so a W earned
+    in a retake under way is not reported as completed."""
+    best: dict[str, str] = {}
+    for e in (keep, other):
+        for t in e.tags:
+            s = e.state_for(t)
+            if t not in best or STATES.index(s) < STATES.index(best[t]):
+                best[t] = s
     return Entry(
         keep.course_id, keep.state, keep.counts_as | other.counts_as,
         keep.subject, keep.number, keep.credits, keep.tags | other.tags,
+        tuple(sorted((t, s) for t, s in best.items() if s != keep.state)),
     )
 
 
@@ -373,10 +390,13 @@ class Engine:
         if o.remaining:
             return "outstanding"
         used = [self.by_id[c] for c in o.applied]
+        # An attribute rule is met at the state of the attempt carrying it.
+        attr = o.spec.get("attribute")
+        state = (lambda e: e.state_for(attr)) if attr else (lambda e: e.state)
         if not allocates(o.rule_type, o.spec):
             # Met once enough is counted, best courses first: 31 credits are
             # complete even while a 32nd is in progress.
-            used.sort(key=lambda e: STATES.index(e.state))
+            used.sort(key=lambda e: STATES.index(state(e)))
             total, enough = 0.0, []
             for e in used:
                 enough.append(e)
@@ -384,7 +404,7 @@ class Engine:
                 if total >= o.need:
                     break
             used = enough
-        worst = max((e.state for e in used), key=STATES.index, default="completed")
+        worst = max((state(e) for e in used), key=STATES.index, default="completed")
         return _AS_PROGRESS[worst]
 
     def options_for(self, rule_type: str, spec: dict) -> list[str]:
@@ -483,9 +503,18 @@ def _allocate(slots: list[RequirementLike], entries: list[Entry]) -> dict[int, i
     per_rule = [options(r) for r in gated_rules]
     best: tuple[tuple[int, int], dict[int, int]] | None = None
     tried = 0
+    # No assignment can beat every slot filled, as many as possible with
+    # completed courses. Reaching that ends the search: a senior who has met
+    # the Foundations is settled on the first candidate, not after trying
+    # every combination of a long transcript. Short of it, the search runs to
+    # the end or to SEARCH_LIMIT, which still raises rather than guess.
+    completed = sum(1 for e in entries if e.state == "completed")
+    ceiling = (min(len(slots), len(entries)), min(len(slots), completed))
 
     def search(r: int, used: set[int], subjects: dict[object, set[str]], chosen: dict[int, tuple[int, ...]]):
         nonlocal best, tried
+        if best is not None and best[0] == ceiling:
+            return
         if r == len(gated_rules):
             tried += 1
             if tried > SEARCH_LIMIT:
@@ -501,6 +530,8 @@ def _allocate(slots: list[RequirementLike], entries: list[Entry]) -> dict[int, i
         group = _group_of(gated_rules[r])
         taken = subjects.setdefault(group, set())
         for combo in per_rule[r]:
+            if best is not None and best[0] == ceiling:
+                return
             if used.intersection(combo) or taken.intersection(entries[i].subject for i in combo):
                 continue
             new = {entries[i].subject for i in combo}
@@ -517,25 +548,33 @@ def _allocate(slots: list[RequirementLike], entries: list[Entry]) -> dict[int, i
 def _max_matching(
     slots: list[RequirementLike], entries: list[Entry], which: list[int], blocked: set[int]
 ) -> dict[int, int]:
-    """slot index -> entry index for the slots in `which`, maximum
-    cardinality (Kuhn's augmenting paths), never using a `blocked` entry.
-    Entries are tried best state first, so where there is a choice a
-    completed course is used before an in-progress one."""
-    owner: dict[int, int] = {}  # entry -> slot
+    """slot index -> entry index for the slots in `which`, never using a
+    `blocked` entry: as many slots filled as possible and, among those
+    matchings, the most completed courses, then the most in progress.
 
-    def augment(s: int, seen: set[int]) -> bool:
-        for ei, e in enumerate(entries):
-            if ei in seen or ei in blocked or not _accepts(slots[s].rule_type, slots[s].spec, e):
+    Entries are added best state first (Kuhn's augmenting paths, from the
+    entry side), and a matched entry stays matched: a later augmenting path
+    only moves it to another slot. That is the greedy algorithm on a
+    transversal matroid, so the set of courses used is optimal state by
+    state. Augmenting slot by slot instead lets a later slot pull a completed
+    course from an earlier one, leaving that slot on planned work while
+    another completed course that would have fit sits unused."""
+    owner: dict[int, int] = {}  # slot -> entry
+
+    def augment(ei: int, seen: set[int]) -> bool:
+        for s in which:
+            if s in seen or not _accepts(slots[s].rule_type, slots[s].spec, entries[ei]):
                 continue
-            seen.add(ei)
-            if ei not in owner or augment(owner[ei], seen):
-                owner[ei] = s
+            seen.add(s)
+            if s not in owner or augment(owner[s], seen):
+                owner[s] = ei
                 return True
         return False
 
-    for s in which:
-        augment(s, set())
-    return {s: ei for ei, s in owner.items()}
+    for ei in range(len(entries)):
+        if ei not in blocked:
+            augment(ei, set())
+    return owner
 
 
 def overlaps(audits: Iterable[Audit]) -> dict[str, list[str]]:

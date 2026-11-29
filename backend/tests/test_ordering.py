@@ -4,7 +4,7 @@ import pytest
 
 from app.schemas.prereq import parse
 from app.services.fixtures import check, parse_trees
-from app.services.ordering import Orderer
+from app.services.ordering import UNREACHABLE, Orderer
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 C = lambda c: {"type": "course", "course_id": c}  # noqa: E731
@@ -85,3 +85,47 @@ def test_or_loop_terminates_and_takes_the_escape():
     }
     order = Orderer(trees).program_order({"CSC-235"})
     assert order.rounds == [["CSC-121"], ["CSC-125"], ["CSC-235"]]
+
+
+OR = lambda *c: {"type": "or", "children": list(c)}  # noqa: E731
+AND = lambda *c: {"type": "and", "children": list(c)}  # noqa: E731
+
+
+def test_course_met_mid_loop_is_placed_once_the_loop_settles():
+    """CSC-200 is "CSC 300 or CSC 150"; CSC-300 needs CSC-200. Placing CSC-200
+    first meets CSC-300 while CSC-200 is unsettled; CSC-300 used to stay
+    unreachable for good and drop out of the order."""
+    trees = {
+        "CSC-150": parse(None),
+        "CSC-200": parse(OR(C("CSC-300"), C("CSC-150"))),
+        "CSC-300": parse(C("CSC-200")),
+    }
+    order = Orderer(trees).program_order({"CSC-200", "CSC-300"})
+    assert order.rounds == [["CSC-150"], ["CSC-200"], ["CSC-300"]]
+
+
+def test_consent_beats_a_branch_that_can_never_be_met():
+    """"CSC 300 or consent", where CSC 300 needs this course: consent is the
+    only way in, so the course is reachable, by permission."""
+    trees = {
+        "CSC-200": parse(OR(C("CSC-300"), {"type": "consent"})),
+        "CSC-300": parse(C("CSC-200")),
+    }
+    p = Orderer(trees).place("CSC-200")
+    assert (p.round, p.via_consent) == (1, True)
+
+
+def test_first_year_only_course_closes_once_the_student_is_past_it():
+    """CSC 197 is first-years only: open for a second-semester student's next
+    term, gone for a sophomore, and gone for a first-year whose prerequisite
+    pushes it into the sophomore year."""
+    first_years = {"type": "standing", "max_level": "first_year"}
+    trees = {
+        "CSC-101": parse(None),
+        "CSC-197": parse(first_years),
+        "CSC-198": parse(AND(C("CSC-101"), first_years)),
+    }
+    assert Orderer(trees, terms_elapsed=1).place("CSC-197").round == 1
+    assert Orderer(trees, terms_elapsed=2).place("CSC-197").round >= UNREACHABLE
+    assert Orderer(trees, terms_elapsed=0).place("CSC-198").round == 2
+    assert Orderer(trees, terms_elapsed=1).place("CSC-198").round >= UNREACHABLE
