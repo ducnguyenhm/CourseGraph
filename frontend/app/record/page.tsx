@@ -107,10 +107,10 @@ export default function RecordPage() {
 
   // Record writes return the whole record, so the page swaps it in; plan
   // writes return the plan, so the page re-reads the record after them.
-  const apply = useCallback<Apply>(
+  const applyNow = useCallback<Apply>(
     async (write) => {
       if (!key) return false;
-      const at = scopeRef.current;
+      const at = scope;
       setError(null);
       try {
         const next = await write();
@@ -130,7 +130,20 @@ export default function RecordPage() {
         return false;
       }
     },
-    [key, refreshPlacement, session],
+    [key, refreshPlacement, session, scope],
+  );
+  // Writes run one at a time, each after the last one's reply is in. Every
+  // reply is the whole record as saved, so applying them in order means a
+  // slow reply to the name can never put back the standing changed after it,
+  // and one write failing leaves the others' saved changes on screen.
+  const queue = useRef<Promise<boolean>>(Promise.resolve(true));
+  const apply = useCallback<Apply>(
+    (write) => {
+      const next = queue.current.then(() => applyNow(write));
+      queue.current = next;
+      return next;
+    },
+    [applyNow],
   );
 
   const terms = useMemo(() => {
@@ -291,7 +304,16 @@ function StudentCard({
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <label className="flex items-center gap-2">
               Standing
-              <select value={student.class_standing} onChange={(e) => apply(() => updateStudent(k, { class_standing: e.target.value as Standing }))} className={input}>
+              <select
+                value={student.class_standing}
+                onChange={(e) => {
+                  // Read now: writes are queued, and by the time this one runs
+                  // React has put the controlled select back to the saved value.
+                  const class_standing = e.target.value as Standing;
+                  apply(() => updateStudent(k, { class_standing }));
+                }}
+                className={input}
+              >
                 {STANDINGS.map((s) => (
                   <option key={s.value} value={s.value}>
                     {s.label}

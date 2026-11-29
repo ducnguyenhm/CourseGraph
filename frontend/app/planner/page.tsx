@@ -121,7 +121,10 @@ export default function PlannerPage() {
   // URL names the student, since only an advisor has more than one.
   const load = useCallback(() => {
     if (!student) return;
-    const at = scopeRef.current;
+    // The scope this load was made for, from its own closure: an old `load`
+    // still held by a comment form fetches the old student, and its reply
+    // must not land on the new one.
+    const at = scope;
     const current = () => scopeRef.current === at;
     fetchPlan(student, maxLoad)
       .then((p) => {
@@ -141,7 +144,7 @@ export default function PlannerPage() {
       });
     // The session decides which copy of the plan comes back (a demo session's
     // or the database's), so a login or a new demo session reloads it.
-  }, [student, maxLoad, session]);
+  }, [student, maxLoad, session, scope]);
 
   useEffect(load, [load]);
   // A placement's verdict depends on the rest of the plan; any change voids them.
@@ -188,7 +191,7 @@ export default function PlannerPage() {
   async function place(course: Dragged, term: string, override?: string) {
     if (!student || busy) return;
     if (course.from === term && !override) return;
-    const at = scopeRef.current;
+    const at = scope;
     setBusy(true);
     setNotice(null);
     try {
@@ -231,7 +234,7 @@ export default function PlannerPage() {
       setExtraTerms((x) => x.filter((t) => t !== term));
       return;
     }
-    const at = scopeRef.current;
+    const at = scope;
     try {
       const next = await removeTerm(student, term, maxLoad);
       if (scopeRef.current !== at) return;
@@ -244,7 +247,7 @@ export default function PlannerPage() {
 
   async function addBack(term: string) {
     if (!student) return;
-    const at = scopeRef.current;
+    const at = scope;
     try {
       const next = await restoreTerm(student, term, maxLoad);
       if (scopeRef.current === at) setPlan(next);
@@ -255,7 +258,7 @@ export default function PlannerPage() {
 
   async function remove(p: PlacementView) {
     if (!student) return;
-    const at = scopeRef.current;
+    const at = scope;
     try {
       const next = await unplanCourse(student, p.course_id, maxLoad);
       if (scopeRef.current !== at) return;
