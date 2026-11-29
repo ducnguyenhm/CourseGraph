@@ -151,6 +151,9 @@ export default function GraphPage() {
     setPayload(null);
     setSelected(null);
     if (!subjects.length) return;
+    // A slow CSC response must not land after a newer MATH one: the controls
+    // and the URL already describe MATH. Stale successes and failures are dropped.
+    let stale = false;
     fetchGraph({
       // All departments ticked means no filter, which also keeps stubs out.
       subjects: subjects.length === DEPARTMENTS.length ? undefined : subjects,
@@ -158,12 +161,18 @@ export default function GraphPage() {
       student: (withStudent && student) || undefined,
     })
       .then((p) => {
+        if (stale) return;
         setPayload(p);
         const wanted = pendingCourse.current;
         pendingCourse.current = null;
         if (wanted && p.nodes.some((n) => n.id === wanted)) setSelected(wanted);
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => {
+        if (!stale) setError(String(e));
+      });
+    return () => {
+      stale = true;
+    };
   }, [ready, subjects, program, withStudent, student, viewerReady]);
 
   useEffect(() => {
