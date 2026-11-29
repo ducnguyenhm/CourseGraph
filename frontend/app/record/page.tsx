@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Plus, Trash2 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { input, OptionalTerm, ProgramPicker, STANDINGS, TermPicker, TERMS } from "@/components/RecordFields";
@@ -29,7 +29,7 @@ import {
   type Standing,
   type StudentDetail,
 } from "@/lib/api";
-import { DEMO_STUDENT, saveLogin } from "@/lib/session";
+import { DEMO_STUDENT, readSession, saveLogin } from "@/lib/session";
 import { useStudent } from "@/lib/useStudent";
 
 const TERM_ORDER: Record<string, number> = { WI: 0, SP: 1, MY: 2, SU: 3, FA: 4 };
@@ -54,6 +54,12 @@ export default function RecordPage() {
   // course id -> the Foundations area the engine is currently counting it toward.
   const [placed, setPlaced] = useState<Map<string, Area>>(new Map());
   const [error, setError] = useState<string | null>(null);
+  // The login (or demo session) and student this page is showing. A reply
+  // that comes back for another one, say after logging out in another tab,
+  // is dropped rather than shown.
+  const scope = `${session?.token ?? ""}|${session?.demo ?? ""}|${key ?? ""}`;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
 
   useEffect(() => {
     fetchPrograms().then(setPrograms).catch(() => setPrograms([]));
@@ -61,8 +67,10 @@ export default function RecordPage() {
   }, []);
 
   const refreshPlacement = useCallback((k: string) => {
+    const at = scopeRef.current;
     fetchAudit(k, "DEGREE-BA")
       .then((a) => {
+        if (scopeRef.current !== at) return;
         const m = new Map<string, Area>();
         const walk = (n: AuditNode) => {
           if (n.rule_type === "attribute_count" && n.spec.exclusive)
@@ -72,32 +80,53 @@ export default function RecordPage() {
         walk(a.root);
         setPlaced(m);
       })
-      .catch(() => setPlaced(new Map()));
+      .catch(() => {
+        if (scopeRef.current === at) setPlaced(new Map());
+      });
   }, []);
 
   useEffect(() => {
+    // A new login or student starts empty: the last one's record is private.
+    setStudent(null);
+    setPlaced(new Map());
+    setError(null);
     if (!key) return;
-    fetchStudent(key).then(setStudent).catch((e) => setError(String(e)));
+    let stale = false;
+    fetchStudent(key)
+      .then((s) => {
+        if (!stale) setStudent(s);
+      })
+      .catch((e) => {
+        if (!stale) setError(String(e));
+      });
     refreshPlacement(key);
-  }, [key, refreshPlacement]);
+    return () => {
+      stale = true;
+    };
+  }, [scope, key, refreshPlacement]);
 
   // Record writes return the whole record, so the page swaps it in; plan
   // writes return the plan, so the page re-reads the record after them.
   const apply = useCallback<Apply>(
     async (write) => {
       if (!key) return false;
+      const at = scopeRef.current;
       setError(null);
       try {
         const next = await write();
         const record = next && typeof next === "object" && "enrollments" in next ? (next as StudentDetail) : await fetchStudent(key);
+        if (scopeRef.current !== at) return false;
         setStudent(record);
         refreshPlacement(key);
-        // A new name shows in the account box too.
-        if (session?.token && session.account && session.account.name !== record.name)
-          saveLogin(session.token, { ...session.account, name: record.name });
+        // A new name shows in the account box too, but only while the login
+        // that made the change is still the stored one: saving the token
+        // captured earlier would log back in someone who has logged out.
+        const now = readSession();
+        if (session?.token && now.token === session.token && now.account && now.account.name !== record.name)
+          saveLogin(now.token, { ...now.account, name: record.name });
         return true;
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        if (scopeRef.current === at) setError(e instanceof Error ? e.message : String(e));
         return false;
       }
     },
@@ -130,7 +159,7 @@ export default function RecordPage() {
           </p>
         ) : null}
 
-        {student ? (
+        {student && student.student_key === key ? (
           <>
             {!editable ? (
               <p className="rounded-md border border-border bg-secondary px-3 py-2 text-sm">
@@ -223,6 +252,10 @@ function StudentCard({
   credits: { done: number; doing: number };
 }) {
   const k = student.student_key;
+  // Each save sends the whole list, so the picker waits for the saved one
+  // before taking another tick; two quick ticks would otherwise both start
+  // from the same old list and the second would undo the first.
+  const [savingPrograms, setSavingPrograms] = useState(false);
   const names = Object.fromEntries(programs.map((p) => [p.program_id, `${p.name} ${p.kind}`]));
   const standing = STANDINGS.find((s) => s.value === student.class_standing)?.label ?? student.class_standing;
   return (
@@ -289,7 +322,16 @@ function StudentCard({
               />
             </label>
           </div>
-          <ProgramPicker programs={programs} value={student.programs} onChange={(p) => apply(() => updateStudent(k, { programs: p }))} />
+          <ProgramPicker
+            programs={programs}
+            value={student.programs}
+            disabled={savingPrograms}
+            onChange={async (p) => {
+              setSavingPrograms(true);
+              await apply(() => updateStudent(k, { programs: p }));
+              setSavingPrograms(false);
+            }}
+          />
         </>
       ) : (
         <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">

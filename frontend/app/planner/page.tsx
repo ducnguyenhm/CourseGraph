@@ -91,6 +91,23 @@ export default function PlannerPage() {
   const [verdicts, setVerdicts] = useState<Record<string, PlacementCheck>>({});
   const [detail, setDetail] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The login (or demo session) and student the page is showing. Replies for
+  // another one are dropped, and a change clears the page first, so one
+  // student's plan and messages never show under another login, including
+  // after logging out in another tab.
+  const scope = `${session?.token ?? ""}|${session?.demo ?? ""}|${student ?? ""}`;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  useEffect(() => {
+    setPlan(null);
+    setComments([]);
+    setError(null);
+    setNotice(null);
+    setRejection(null);
+    setPicked(null);
+    setDetail(null);
+    setExtraTerms([]);
+  }, [scope]);
 
   useEffect(() => {
     try {
@@ -104,15 +121,24 @@ export default function PlannerPage() {
   // URL names the student, since only an advisor has more than one.
   const load = useCallback(() => {
     if (!student) return;
+    const at = scopeRef.current;
+    const current = () => scopeRef.current === at;
     fetchPlan(student, maxLoad)
       .then((p) => {
+        if (!current()) return;
         setPlan(p);
         setError(null);
       })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+      .catch((e) => {
+        if (current()) setError(e instanceof Error ? e.message : String(e));
+      });
     fetchComments(student)
-      .then(setComments)
-      .catch(() => setComments([]));
+      .then((c) => {
+        if (current()) setComments(c);
+      })
+      .catch(() => {
+        if (current()) setComments([]);
+      });
     // The session decides which copy of the plan comes back (a demo session's
     // or the database's), so a login or a new demo session reloads it.
   }, [student, maxLoad, session]);
@@ -162,10 +188,12 @@ export default function PlannerPage() {
   async function place(course: Dragged, term: string, override?: string) {
     if (!student || busy) return;
     if (course.from === term && !override) return;
+    const at = scopeRef.current;
     setBusy(true);
     setNotice(null);
     try {
       const next = await placeCourse(student, course.course_id, term, override, maxLoad);
+      if (scopeRef.current !== at) return;
       setPlan(next);
       setRejection(null);
       setPicked(null);
@@ -184,6 +212,7 @@ export default function PlannerPage() {
             },
       );
     } catch (e) {
+      if (scopeRef.current !== at) return;
       if (e instanceof ApiError && e.status === 409) {
         setRejection({ check: e.detail as PlacementCheck, course, note: "" });
       } else {
@@ -202,8 +231,11 @@ export default function PlannerPage() {
       setExtraTerms((x) => x.filter((t) => t !== term));
       return;
     }
+    const at = scopeRef.current;
     try {
-      setPlan(await removeTerm(student, term, maxLoad));
+      const next = await removeTerm(student, term, maxLoad);
+      if (scopeRef.current !== at) return;
+      setPlan(next);
       setNotice({ tone: "ok", text: `${termName(term)} taken out of the plan. Add it back any time.` });
     } catch (e) {
       setNotice({ tone: "error", text: e instanceof Error ? e.message : String(e) });
@@ -212,8 +244,10 @@ export default function PlannerPage() {
 
   async function addBack(term: string) {
     if (!student) return;
+    const at = scopeRef.current;
     try {
-      setPlan(await restoreTerm(student, term, maxLoad));
+      const next = await restoreTerm(student, term, maxLoad);
+      if (scopeRef.current === at) setPlan(next);
     } catch (e) {
       setNotice({ tone: "error", text: e instanceof Error ? e.message : String(e) });
     }
@@ -221,8 +255,11 @@ export default function PlannerPage() {
 
   async function remove(p: PlacementView) {
     if (!student) return;
+    const at = scopeRef.current;
     try {
-      setPlan(await unplanCourse(student, p.course_id, maxLoad));
+      const next = await unplanCourse(student, p.course_id, maxLoad);
+      if (scopeRef.current !== at) return;
+      setPlan(next);
       setNotice({ tone: "ok", text: `${p.label} taken out of the plan.` });
     } catch (e) {
       setNotice({ tone: "error", text: e instanceof Error ? e.message : String(e) });
@@ -286,7 +323,7 @@ export default function PlannerPage() {
     >
       {viewer && !student ? <SignInPrompt advisor={viewer.advisor} to="/planner" /> : null}
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
-      {plan ? (
+      {plan && plan.student_key === student ? (
         <div className="flex flex-col gap-4">
           <Summary plan={plan} />
 

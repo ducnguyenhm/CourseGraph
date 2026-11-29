@@ -20,9 +20,19 @@ const LAST_YEAR = 2035;
 
 export const input = "rounded-md border border-border bg-surface px-2.5 py-1.5 text-sm";
 
-export function ProgramPicker({ programs, value, onChange }: { programs: ProgramSummary[]; value: string[]; onChange: (p: string[]) => void }) {
+export function ProgramPicker({
+  programs,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  programs: ProgramSummary[];
+  value: string[];
+  onChange: (p: string[]) => void;
+  disabled?: boolean;
+}) {
   return (
-    <fieldset className="flex flex-col gap-1.5 text-sm">
+    <fieldset disabled={disabled} className="flex flex-col gap-1.5 text-sm disabled:opacity-60">
       <legend className="mb-1">Declared majors and minors</legend>
       <div className="flex flex-wrap gap-2">
         {programs
