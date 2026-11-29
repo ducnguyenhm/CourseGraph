@@ -296,6 +296,29 @@ def upsert_accounts(session: Session, accounts: list[dict]) -> int:
     return len(accounts)
 
 
+def add_advisees(session: Session, accounts: list[dict], keys: set[str]) -> int:
+    """Assign students in `keys` to the existing advisor accounts that list
+    them, leaving everything else about those accounts unchanged."""
+    students = {s.student_key: s.id for s in session.scalars(select(Student))}
+    added = 0
+    for a in accounts:
+        account = session.scalar(select(Account).where(Account.key == a["key"]))
+        for k in a.get("advisees", []):
+            if k not in keys or k not in students:
+                continue
+            exists = session.scalar(
+                select(AdvisorAssignment).where(
+                    AdvisorAssignment.advisor_id == account.id,
+                    AdvisorAssignment.student_id == students[k],
+                )
+            )
+            if exists is None:
+                session.add(AdvisorAssignment(advisor_id=account.id, student_id=students[k]))
+                added += 1
+    session.commit()
+    return added
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("fixtures", nargs="*", default=None)
@@ -387,17 +410,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"seeded {upsert_students(session, year, todo)} students")
                 new_students = {s["id"] for s in todo}
         if accounts:
-            todo = accounts
+            todo, gaining = accounts, []
             if args.if_empty:
                 have = set(session.scalars(select(Account.key)))
-                # An existing account is redone when it names a student just
-                # seeded, so the advisor gets that advisee too.
-                todo = [
-                    a for a in accounts
-                    if a["key"] not in have or new_students & {a["key"], *a.get("advisees", [])}
+                todo = [a for a in accounts if a["key"] not in have]
+                # An existing advisor keeps its row as it is and only gains
+                # the fixture students just seeded.
+                gaining = [
+                    a for a in accounts if a["key"] in have and new_students & set(a.get("advisees", []))
                 ]
             if todo:
                 print(f"seeded {upsert_accounts(session, todo)} accounts")
+            if gaining:
+                print(f"assigned {add_advisees(session, gaining, new_students)} new advisees")
     return 0
 
 
