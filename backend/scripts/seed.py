@@ -373,10 +373,31 @@ def main(argv: list[str] | None = None) -> int:
             .where(CatalogYear.label == year)
         ):
             print(f"seeded {upsert_programs(session, year, programs)} programs")
-        if students and empty(select(func.count(Student.id))):
-            print(f"seeded {upsert_students(session, year, students)} students")
-        if accounts and empty(select(func.count(Account.id))):
-            print(f"seeded {upsert_accounts(session, accounts)} accounts")
+        # Students and accounts go by key, not by whether the table has rows:
+        # signed-up students fill both tables, and a fixture student added
+        # later (demo-2, in Checkpoint 4) must still arrive. Existing rows are
+        # never touched under --if-empty, so real records stay as they are.
+        new_students: set[str] = set()
+        if students:
+            todo = students
+            if args.if_empty:
+                have = set(session.scalars(select(Student.student_key)))
+                todo = [s for s in students if s["id"] not in have]
+            if todo:
+                print(f"seeded {upsert_students(session, year, todo)} students")
+                new_students = {s["id"] for s in todo}
+        if accounts:
+            todo = accounts
+            if args.if_empty:
+                have = set(session.scalars(select(Account.key)))
+                # An existing account is redone when it names a student just
+                # seeded, so the advisor gets that advisee too.
+                todo = [
+                    a for a in accounts
+                    if a["key"] not in have or new_students & {a["key"], *a.get("advisees", [])}
+                ]
+            if todo:
+                print(f"seeded {upsert_accounts(session, todo)} accounts")
     return 0
 
 
