@@ -100,17 +100,36 @@ def test_nested_or_keeps_only_what_every_branch_shares():
 
 
 def test_loop_through_an_alternative_terminates():
-    """Only termination is guaranteed here. Strictly, CSC-121 is required for
-    CSC-235 (CSC-125 cannot use CSC-235 as its way in), but the guard reports it
-    as an alternative. Ingestion accepts such loops; none exist in the catalog."""
+    """CSC-125 cannot use CSC-235 as its way in, since CSC-235 needs CSC-125, so
+    CSC-121 is required for both. Ingestion accepts such loops; none exist in the
+    catalog."""
     trees = {
         "CSC-121": parse(None),
         "CSC-125": parse({"type": "or", "children": [C("CSC-121"), C("CSC-235")]}),
         "CSC-235": parse(C("CSC-125")),
     }
-    required, alternative = split(Reachability(trees).upstream("CSC-235"))
-    assert "CSC-125" in required
-    assert required | alternative == {"CSC-121", "CSC-125"}
+    reach = Reachability(trees)
+    assert split(reach.upstream("CSC-235")) == ({"CSC-121", "CSC-125"}, set())
+    assert split(reach.upstream("CSC-125")) == ({"CSC-121"}, {"CSC-235"})
+
+
+def test_loop_answer_does_not_depend_on_query_order():
+    """CSC-300 needs CSC-100 and (CSC-200 or CSC-150); CSC-200 needs CSC-300.
+    Asking for CSC-300 first used to cache CSC-200 mid-loop as needing only
+    CSC-300, without the CSC-100 that CSC-300 brings."""
+    trees = {
+        "CSC-100": parse(None),
+        "CSC-150": parse(None),
+        "CSC-300": parse(
+            {"type": "and", "children": [C("CSC-100"), {"type": "or", "children": [C("CSC-200"), C("CSC-150")]}]}
+        ),
+        "CSC-200": parse(C("CSC-300")),
+    }
+    loop_first, dependent_first = Reachability(trees), Reachability(trees)
+    loop_first.necessary("CSC-300")
+    for reach in (loop_first, dependent_first):
+        assert reach.necessary("CSC-200") == {"CSC-300", "CSC-100", "CSC-150"}
+        assert reach.necessary("CSC-300") == {"CSC-100", "CSC-150"}
 
 
 def test_math_331_now_reaches_into_econ(catalog):

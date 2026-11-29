@@ -53,33 +53,72 @@ class Reachability:
             for r in refs:
                 self.dependents.setdefault(r, set()).add(cid)
         self._necessary: dict[str, frozenset[str]] = {}
-        self._in_progress: set[str] = set()
 
     def necessary(self, course_id: str) -> frozenset[str]:
         """Courses on every satisfying path to `course_id`, transitively."""
-        if course_id in self._necessary:
-            return self._necessary[course_id]
-        if course_id in self._in_progress or course_id not in self.trees:
-            # Re-entry can only happen through an `or` branch (ingestion
-            # rejects required cycles), and that branch is escapable.
-            return frozenset()
-        self._in_progress.add(course_id)
-        result = frozenset(self._required_by(self.trees[course_id]))
-        self._in_progress.discard(course_id)
-        self._necessary[course_id] = result
-        return result
+        if course_id not in self._necessary:
+            self._solve(course_id)
+        return self._necessary.get(course_id, frozenset())
 
-    def _required_by(self, node: PrereqNode) -> set[str]:
+    def _solve(self, start: str) -> None:
+        """Settle `start` and every uncached course upstream of it together.
+
+        Ingestion allows a loop through an `or` (CSC-125 is "CSC 121 or CSC 235",
+        and CSC-235 needs CSC-125). Answering such a loop by recursion caches
+        whichever course is reached mid-loop with a partial answer, so results
+        depend on query order. Instead, each course starts at everything upstream
+        of it and is narrowed until nothing changes: the greatest fixed point.
+        A branch that can only be met through the course itself never narrows
+        the `or`, which is what "every satisfying path" means, since no path
+        can use it. Narrowing is monotone, so the order of passes doesn't change
+        the answer. Courses cached earlier are final: their upstream was settled
+        with them.
+        """
+        pending = self._uncached_upstream(start)
+        values = {c: frozenset(_walk(c, self.prereqs)) for c in pending}
+        changed = True
+        while changed:
+            changed = False
+            for cid in pending:
+                new = values[cid] & self._required_by(self.trees[cid], values)
+                if new != values[cid]:
+                    values[cid] = new
+                    changed = True
+        self._necessary.update(values)
+
+    def _uncached_upstream(self, start: str) -> list[str]:
+        """Uncached courses reachable from `start`, prerequisites first where
+        the graph is acyclic, so one pass settles most of them."""
+        if start not in self.trees:
+            return []
+        order: list[str] = []
+        seen = {start}
+        stack = [(start, iter(sorted(self.prereqs[start])))]
+        while stack:
+            cid, refs = stack[-1]
+            nxt = next(
+                (r for r in refs if r not in seen and r in self.trees and r not in self._necessary),
+                None,
+            )
+            if nxt is None:
+                stack.pop()
+                order.append(cid)
+            else:
+                seen.add(nxt)
+                stack.append((nxt, iter(sorted(self.prereqs[nxt]))))
+        return order
+
+    def _required_by(self, node: PrereqNode, values: dict[str, frozenset[str]]) -> frozenset[str]:
         # A course contributes itself plus everything IT requires; `and` needs
         # every child, `or` only what all of its branches have in common.
         if isinstance(node, CourseReq):
             cid = resolve(node.course_id, self.eq)
-            return {cid} | self.necessary(cid)
+            return frozenset({cid}) | values.get(cid, self._necessary.get(cid, frozenset()))
         if isinstance(node, AndReq):
-            return set().union(*(self._required_by(c) for c in node.children))
+            return frozenset().union(*(self._required_by(c, values) for c in node.children))
         if isinstance(node, OrReq):
-            return set.intersection(*(self._required_by(c) for c in node.children))
-        return set()
+            return frozenset.intersection(*(self._required_by(c, values) for c in node.children))
+        return frozenset()
 
     def upstream(self, course_id: str) -> list[Reached]:
         required = self.necessary(course_id)
