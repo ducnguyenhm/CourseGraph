@@ -129,3 +129,23 @@ def test_first_year_only_course_closes_once_the_student_is_past_it():
     assert Orderer(trees, terms_elapsed=2).place("CSC-197").round >= UNREACHABLE
     assert Orderer(trees, terms_elapsed=0).place("CSC-198").round == 2
     assert Orderer(trees, terms_elapsed=1).place("CSC-198").round >= UNREACHABLE
+
+
+def test_and_sibling_delay_falls_back_to_the_branch_without_a_limit():
+    """CSC-200 is "CSC 102, and first-year standing or CSC 150". For a
+    second-semester student the standing branch is faster on its own, but
+    CSC 102 (after CSC 101) already puts CSC-200 in the sophomore year, so it
+    must go through CSC 150 instead of being unreachable."""
+    trees = {
+        "CSC-101": parse(None),
+        "CSC-102": parse(C("CSC-101")),
+        "CSC-150": parse(None),
+        "CSC-200": parse(AND(C("CSC-102"), OR({"type": "standing", "max_level": "first_year"}, C("CSC-150")))),
+        "CSC-201": parse(AND(C("CSC-101"), OR({"type": "standing", "max_level": "first_year"}, C("CSC-150")))),
+    }
+    p = Orderer(trees, terms_elapsed=1).place("CSC-200")
+    assert p.round == 3
+    assert p.needs == {"CSC-101", "CSC-102", "CSC-150"}
+    # CSC-201 waits only for CSC 101, so a new student takes it in their
+    # second semester, still a first-year: the standing branch holds.
+    assert Orderer(trees).place("CSC-201").needs == {"CSC-101"}

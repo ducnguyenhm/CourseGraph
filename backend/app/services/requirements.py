@@ -254,6 +254,14 @@ def _accepts(rule_type: str, spec: dict, e: Entry) -> bool:
     return _in_set(spec, e)
 
 
+def _state_in(spec: dict, e: Entry) -> str:
+    """The state `e` meets a rule at: for an attribute rule, the state of the
+    attempt carrying that attribute (W from a retake under way is in progress
+    even on a course completed earlier)."""
+    attr = spec.get("attribute")
+    return e.state_for(attr) if attr else e.state
+
+
 def allocates(rule_type: str, spec: dict) -> bool:
     """Does this rule take courses for itself (one course, one rule)?"""
     return rule_type in ALLOCATING or (rule_type == "attribute_count" and bool(spec.get("exclusive")))
@@ -294,7 +302,7 @@ class Engine:
                     for o in leaves
                     if allocates(o.rule_type, o.spec)
                     for c in o.applied
-                    if self.by_id[c].state == "completed"
+                    if _state_in(o.spec, self.by_id[c]) == "completed"
                 ),
                 combo,
             )
@@ -369,7 +377,9 @@ class Engine:
         elif rule == "attribute_count":
             counted = [e for e in self._pool(spec, applied) if _counts(spec, e)]
             if spec.get("distinct_subjects"):
-                # Exploratory Foundations: each credit from a different subject.
+                # Exploratory Foundations: each credit from a different subject,
+                # keeping the subject's best-state course for the attribute.
+                counted.sort(key=lambda e: STATES.index(_state_in(spec, e)))
                 seen: set[str] = set()
                 counted = [e for e in counted if not (e.subject in seen or seen.add(e.subject))]
             o = Outcome(n.label, rule, spec, "", [e.course_id for e in counted], spec["n"], len(counted))
@@ -390,9 +400,7 @@ class Engine:
         if o.remaining:
             return "outstanding"
         used = [self.by_id[c] for c in o.applied]
-        # An attribute rule is met at the state of the attempt carrying it.
-        attr = o.spec.get("attribute")
-        state = (lambda e: e.state_for(attr)) if attr else (lambda e: e.state)
+        state = lambda e: _state_in(o.spec, e)  # noqa: E731
         if not allocates(o.rule_type, o.spec):
             # Met once enough is counted, best courses first: 31 credits are
             # complete even while a 32nd is in progress.
@@ -488,7 +496,7 @@ def _allocate(slots: list[RequirementLike], entries: list[Entry]) -> dict[int, i
         return _max_matching(slots, entries, free, set())
 
     def done(m: dict[int, int]) -> tuple[int, int]:
-        return len(m), sum(1 for ei in m.values() if entries[ei].state == "completed")
+        return len(m), sum(1 for si, ei in m.items() if _state_in(slots[si].spec, entries[ei]) == "completed")
 
     def options(rule: RequirementLike) -> list[tuple[int, ...]]:
         cands = [i for i, e in enumerate(entries) if _counts(rule.spec, e)]
@@ -571,9 +579,15 @@ def _max_matching(
                 return True
         return False
 
-    for ei in range(len(entries)):
-        if ei not in blocked:
-            augment(ei, set())
+    def rank(ei: int) -> int:
+        # Best state at any slot it could fill. Without a retake carrying the
+        # attribute this is the course's own state, the record's order.
+        e = entries[ei]
+        fits = [STATES.index(_state_in(slots[s].spec, e)) for s in which if _accepts(slots[s].rule_type, slots[s].spec, e)]
+        return min(fits, default=STATES.index(e.state))
+
+    for ei in sorted((i for i in range(len(entries)) if i not in blocked), key=rank):
+        augment(ei, set())
     return owner
 
 

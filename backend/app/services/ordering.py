@@ -15,6 +15,7 @@ reported, so the order is not presented as more certain than it is.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
@@ -109,13 +110,16 @@ class Orderer:
         self._depth[course_id] = depth
         self._low.append(UNREACHABLE)
         tree = self.trees.get(course_id)
-        done = self._finish(tree, course_id) if tree else Placement(0, frozenset(), ())
+        options = self._options(tree, course_id) if tree else [Placement(0, frozenset(), ())]
         low = self._low.pop()
         del self._depth[course_id]
         if self._low:
             self._low[-1] = min(self._low[-1], low)
-        if done.round + 1 > done.latest:
-            placement = Placement(UNREACHABLE, frozenset(), done.assumed)
+        # The first way in, in preference order, whose standing limit still
+        # holds at the course's own round.
+        done = next((o for o in options if _in_time(o)), None)
+        if done is None:
+            placement = Placement(UNREACHABLE, frozenset(), options[0].assumed)
         else:
             placement = Placement(done.round + 1, done.needs, done.assumed, done.via_consent)
         # CSC-200 is "CSC 300 or CSC 150" and CSC-300 needs CSC-200. Placing
@@ -128,9 +132,55 @@ class Orderer:
             self._memo[course_id] = placement
         return placement
 
+    def _options(self, node: PrereqNode, owner: str) -> list[Placement]:
+        """The ways the tree can be satisfied, best first: for each, when
+        (round = the last round it waits for), which courses that uses, and
+        what was assumed along the way.
+
+        Usually only the best is kept. Under a standing limit the others are
+        kept too, because an `and` sibling can delay the course past the limit
+        of the branch an `or` liked best: "CSC 102, and first-year standing or
+        CSC 150" for a second-semester student must fall back to CSC 150,
+        since CSC 102 already puts the course in their sophomore year."""
+        if isinstance(node, AndReq):
+            combos = [
+                Placement(
+                    max(p.round for p in parts),
+                    frozenset().union(*(p.needs for p in parts)),
+                    tuple(a for p in parts for a in p.assumed),
+                    any(p.via_consent for p in parts),
+                    min(p.latest for p in parts),
+                )
+                for parts in itertools.product(*(self._options(c, owner) for c in node.children))
+            ]
+            return _trim(combos)
+        if isinstance(node, OrReq):
+            # A branch whose own standing limit has passed by the time it is
+            # met cannot be used.
+            branches = [
+                [o for o in self._options(c, owner) if _in_time(o)] or [Placement(UNREACHABLE, frozenset(), ())]
+                for c in node.children
+            ]
+            flat = [o for b in branches for o in b]
+            shared = _shared(flat)
+            out = []
+            for o in flat:
+                assumed = o.assumed
+                if len(branches) > 1 and o.needs:
+                    chosen = sorted(map(_name, o.needs - shared))
+                    if chosen:
+                        assumed += (f"{_name(owner)}: assumes {', '.join(chosen)}",)
+                out.append(Placement(o.round, o.needs, assumed, o.via_consent, o.latest))
+            # A branch that can be met at all, then one that does not depend
+            # on permission, then the fastest; ties go to the branch needing
+            # the fewest courses, then the first written. "CSC 231 or consent"
+            # takes consent when CSC 231 can never come first.
+            out.sort(key=lambda p: (p.round >= UNREACHABLE, p.via_consent, p.round, len(p.needs)))
+            return _trim(out)
+        return [self._finish(node, owner)]
+
     def _finish(self, node: PrereqNode, owner: str) -> Placement:
-        """When the tree can be satisfied (round = the last round it waits
-        for), which courses that uses, and what was assumed along the way."""
+        """A leaf of the tree: its one way to be satisfied."""
         if isinstance(node, (CourseReq, CoreqReq)):
             cid = resolve(node.course_id, self.eq)
             p = self.place(cid)
@@ -186,35 +236,6 @@ class Orderer:
                 (note,),
                 any(v for v, _, _ in candidates),
             )
-        if isinstance(node, AndReq):
-            parts = [self._finish(c, owner) for c in node.children]
-            return Placement(
-                max(p.round for p in parts),
-                frozenset().union(*(p.needs for p in parts)),
-                tuple(a for p in parts for a in p.assumed),
-                any(p.via_consent for p in parts),
-                min(p.latest for p in parts),
-            )
-        if isinstance(node, OrReq):
-            # A branch whose own standing limit has passed by the time it is
-            # met cannot be used.
-            parts = [
-                p if p.round + 1 <= p.latest else Placement(UNREACHABLE, frozenset(), ())
-                for p in (self._finish(c, owner) for c in node.children)
-            ]
-            # A branch that can be met at all, then one that does not depend
-            # on permission, then the fastest; ties go to the branch needing
-            # the fewest courses, then the first written. "CSC 231 or consent"
-            # takes consent when CSC 231 can never come first.
-            best = min(
-                parts, key=lambda p: (p.round >= UNREACHABLE, p.via_consent, p.round, len(p.needs))
-            )
-            assumed = best.assumed
-            if len(parts) > 1 and best.needs:
-                chosen = sorted(map(_name, best.needs - _shared(parts)))
-                if chosen:
-                    assumed += (f"{_name(owner)}: assumes {', '.join(chosen)}",)
-            return Placement(best.round, best.needs, assumed, best.via_consent, best.latest)
         # none, program: no course to wait for.
         return Placement(0, frozenset(), ())
 
@@ -234,6 +255,20 @@ class Orderer:
         last = max((r for r in by_round if r < UNREACHABLE), default=0)
         rounds = [sorted(by_round.get(r, [])) for r in range(1, last + 1)]
         return ProgramOrder(rounds=rounds, assumed=assumed)
+
+
+def _in_time(p: Placement) -> bool:
+    """The course can sit one round after `p` without passing its standing
+    limit. Without a limit, an unreachable path still counts as the answer."""
+    return p.latest >= UNREACHABLE or p.round + 1 <= p.latest
+
+
+def _trim(options: list[Placement]) -> list[Placement]:
+    """Without a standing limit in play the best way in is the only one that
+    can matter, so the alternatives are dropped and nothing multiplies."""
+    if all(o.latest >= UNREACHABLE for o in options):
+        return options[:1]
+    return options
 
 
 def _shared(parts: list[Placement]) -> frozenset[str]:

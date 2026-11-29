@@ -557,3 +557,41 @@ def test_distinct_subject_search_stops_once_everything_is_met():
     )
     a = Engine(Record.build(taken, catalog), catalog).audit("P", rows(tree))
     assert a.root.state == "complete"
+
+
+# A W earned only in a retake still in progress, on a course completed earlier.
+RETAKE = [("CSC-231", "completed", None, None), ("CSC-231", "in_progress", "W")]
+
+
+def _retake_audit(node, more=()):
+    engine = Engine(Record.build(RETAKE + list(more), CATALOG), CATALOG)
+    return engine.audit("P", rows(node))
+
+
+def test_exclusive_slot_prefers_a_completed_attribute_over_a_retake():
+    a = _retake_audit(
+        {"rule": "attribute_count", "n": 1, "attribute": "W", "exclusive": True, "label": "W"},
+        [("CSC-235", "completed", "W")],
+    )
+    assert (a.root.applied, a.root.state) == (["CSC-235"], "complete")
+
+
+def test_distinct_subjects_keeps_the_subjects_best_attribute_state():
+    """CSC 231 and CSC 235 share a subject; CSC 235's W is completed."""
+    a = _retake_audit(
+        {"rule": "attribute_count", "n": 1, "attribute": "W", "distinct_subjects": True, "label": "W"},
+        [("CSC-235", "completed", "W")],
+    )
+    assert (a.root.applied, a.root.state) == (["CSC-235"], "complete")
+
+
+def test_any_of_scores_a_branch_by_its_attribute_state():
+    """Both branches are met; only the Q branch is met with completed work."""
+    a = _retake_audit(
+        any_of(
+            {"rule": "attribute_count", "n": 1, "attribute": "W", "exclusive": True, "label": "W"},
+            {"rule": "attribute_count", "n": 1, "attribute": "Q", "exclusive": True, "label": "Q"},
+        ),
+        [("CSC-236", "completed", "Q")],
+    )
+    assert [c.label for c in a.root.children if c.chosen] == ["Q"]
