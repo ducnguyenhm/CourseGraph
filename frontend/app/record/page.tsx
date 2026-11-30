@@ -111,6 +111,9 @@ export default function RecordPage() {
     async (write) => {
       if (!key) return false;
       const at = scope;
+      // A write queued for a login or student the page has since left is
+      // not sent: it would change a record no longer on screen.
+      if (scopeRef.current !== at) return false;
       setError(null);
       try {
         const next = await write();
