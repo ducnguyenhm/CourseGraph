@@ -153,6 +153,11 @@ class Orderer:
                 )
                 for parts in itertools.product(*(self._options(c, owner) for c in node.children))
             ]
+            # Ranked like an `or`'s branches, so when the best combination
+            # misses a deadline the fallback is one without permission if
+            # there is one: a plain cross-product order could reach "consent"
+            # in one child before a second permission-free branch in another.
+            combos.sort(key=_preference)
             return _trim(combos)
         if isinstance(node, OrReq):
             # A branch whose own standing limit has passed by the time it is
@@ -175,7 +180,7 @@ class Orderer:
             # on permission, then the fastest; ties go to the branch needing
             # the fewest courses, then the first written. "CSC 231 or consent"
             # takes consent when CSC 231 can never come first.
-            out.sort(key=lambda p: (p.round >= UNREACHABLE, p.via_consent, p.round, len(p.needs)))
+            out.sort(key=_preference)
             return _trim(out)
         return [self._finish(node, owner)]
 
@@ -255,6 +260,12 @@ class Orderer:
         last = max((r for r in by_round if r < UNREACHABLE), default=0)
         rounds = [sorted(by_round.get(r, [])) for r in range(1, last + 1)]
         return ProgramOrder(rounds=rounds, assumed=assumed)
+
+
+def _preference(p: Placement) -> tuple:
+    """Reachable first, then without permission, then fastest, then fewest
+    courses; Python's sort keeps the written order for ties."""
+    return (p.round >= UNREACHABLE, p.via_consent, p.round, len(p.needs))
 
 
 def _in_time(p: Placement) -> bool:

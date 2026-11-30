@@ -595,3 +595,21 @@ def test_any_of_scores_a_branch_by_its_attribute_state():
         [("CSC-236", "completed", "Q")],
     )
     assert [c.label for c in a.root.children if c.chosen] == ["Q"]
+
+
+def test_matching_puts_a_retake_where_it_counts_as_completed():
+    """CSC 231 is completed, with its W only in a retake under way; CSC 235's
+    W is completed. Both fill "one of CSC 231, 235" at completed, so CSC 231
+    goes there and CSC 235 takes W, rather than whichever CSC 231 meets first."""
+    a = _retake_audit(
+        {
+            "rule": "all_of",
+            "label": "P",
+            "children": [
+                {"rule": "n_from_set", "n": 1, "courses": ["CSC-231", "CSC-235"], "label": "One"},
+                {"rule": "attribute_count", "n": 1, "attribute": "W", "exclusive": True, "label": "W"},
+            ],
+        },
+        [("CSC-235", "completed", "W")],
+    )
+    assert [(c.applied, c.state) for c in a.root.children] == [(["CSC-231"], "complete"), (["CSC-235"], "complete")]

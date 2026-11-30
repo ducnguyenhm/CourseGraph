@@ -516,7 +516,13 @@ def _allocate(slots: list[RequirementLike], entries: list[Entry]) -> dict[int, i
     # the Foundations is settled on the first candidate, not after trying
     # every combination of a long transcript. Short of it, the search runs to
     # the end or to SEARCH_LIMIT, which still raises rather than guess.
-    completed = sum(1 for e in entries if e.state == "completed")
+    # Counted the way `done` scores: an entry counts as completed only if
+    # some slot it fits takes it at completed (a W only in a retake does not).
+    completed = sum(
+        1
+        for e in entries
+        if any(_accepts(n.rule_type, n.spec, e) and _state_in(n.spec, e) == "completed" for n in slots)
+    )
     ceiling = (min(len(slots), len(entries)), min(len(slots), completed))
 
     def search(r: int, used: set[int], subjects: dict[object, set[str]], chosen: dict[int, tuple[int, ...]]):
@@ -558,37 +564,66 @@ def _max_matching(
 ) -> dict[int, int]:
     """slot index -> entry index for the slots in `which`, never using a
     `blocked` entry: as many slots filled as possible and, among those
-    matchings, the most completed courses, then the most in progress.
+    matchings, the most filled with completed work, then in progress.
 
-    Entries are added best state first (Kuhn's augmenting paths, from the
-    entry side), and a matched entry stays matched: a later augmenting path
-    only moves it to another slot. That is the greedy algorithm on a
-    transversal matroid, so the set of courses used is optimal state by
-    state. Augmenting slot by slot instead lets a later slot pull a completed
-    course from an earlier one, leaving that slot on planned work while
-    another completed course that would have fit sits unused."""
+    What a course is worth depends on the slot: a course completed without W
+    and retaken for W is completed for "one of these courses" but only in
+    progress for W. So this is a minimum-cost maximum matching (successive
+    shortest augmenting paths), each edge costing by the state the slot takes
+    the course at, weighted so one more completed assignment outweighs any
+    number of in-progress-over-planned ones. A greedy pass by course cannot
+    see that, and puts such a course in whichever slot it tries first."""
+    big = len(which) + 1
+
+    def cost(s: int, ei: int) -> int:
+        state = _state_in(slots[s].spec, entries[ei])
+        return 0 if state == "completed" else big if state == "in_progress" else big + 1
+
+    edges = {
+        s: [
+            (ei, cost(s, ei))
+            for ei in range(len(entries))
+            if ei not in blocked and _accepts(slots[s].rule_type, slots[s].spec, entries[ei])
+        ]
+        for s in which
+    }
     owner: dict[int, int] = {}  # slot -> entry
-
-    def augment(ei: int, seen: set[int]) -> bool:
-        for s in which:
-            if s in seen or not _accepts(slots[s].rule_type, slots[s].spec, entries[ei]):
-                continue
-            seen.add(s)
-            if s not in owner or augment(owner[s], seen):
-                owner[s] = ei
-                return True
-        return False
-
-    def rank(ei: int) -> int:
-        # Best state at any slot it could fill. Without a retake carrying the
-        # attribute this is the course's own state, the record's order.
-        e = entries[ei]
-        fits = [STATES.index(_state_in(slots[s].spec, e)) for s in which if _accepts(slots[s].rule_type, slots[s].spec, e)]
-        return min(fits, default=STATES.index(e.state))
-
-    for ei in sorted((i for i in range(len(entries)) if i not in blocked), key=rank):
-        augment(ei, set())
-    return owner
+    slot_of: dict[int, int] = {}  # entry -> slot
+    inf = float("inf")
+    while True:
+        # Shortest paths from every free slot over the residual graph: a slot
+        # reaches a course along an unused edge, a matched course reaches its
+        # slot back at minus that edge's cost. Bellman-Ford: costs go negative.
+        d_slot = {s: 0 if s not in owner else inf for s in which}
+        d_entry: dict[int, float] = {}
+        via: dict[int, int] = {}  # course -> the slot it was reached from
+        changed = True
+        while changed:
+            changed = False
+            for s in which:
+                if d_slot[s] == inf:
+                    continue
+                for ei, c in edges[s]:
+                    if owner.get(s) != ei and d_slot[s] + c < d_entry.get(ei, inf):
+                        d_entry[ei], via[ei] = d_slot[s] + c, s
+                        changed = True
+            for ei, s in slot_of.items():
+                if ei in d_entry and d_entry[ei] - cost(s, ei) < d_slot[s]:
+                    d_slot[s] = d_entry[ei] - cost(s, ei)
+                    changed = True
+        free = [ei for ei in d_entry if ei not in slot_of]
+        if not free:
+            return owner
+        # The cheapest course left to add; ties go to the record's order,
+        # completed first.
+        ei = min(free, key=lambda i: (d_entry[i], i))
+        while True:
+            s = via[ei]
+            before = owner.get(s)
+            owner[s], slot_of[ei] = ei, s
+            if before is None:
+                break
+            ei = before
 
 
 def overlaps(audits: Iterable[Audit]) -> dict[str, list[str]]:

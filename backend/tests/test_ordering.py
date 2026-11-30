@@ -149,3 +149,21 @@ def test_and_sibling_delay_falls_back_to_the_branch_without_a_limit():
     # CSC-201 waits only for CSC 101, so a new student takes it in their
     # second semester, still a first-year: the standing branch holds.
     assert Orderer(trees).place("CSC-201").needs == {"CSC-101"}
+
+
+def test_and_falls_back_to_a_combination_without_consent():
+    """CSC-300 is "first-year standing or CSC 150, and CSC 102 or (consent
+    while a first-year)". For a second-semester student the fastest pair
+    misses the deadline. In plain product order the next pair is the one
+    through consent; the one through CSC 150 and CSC 102 needs no one's
+    permission, so it is the fallback."""
+    first_year = {"type": "standing", "max_level": "first_year"}
+    trees = {
+        "CSC-101": parse(None),
+        "CSC-102": parse(None),
+        "CSC-150": parse(C("CSC-101")),
+        "CSC-300": parse(AND(OR(first_year, C("CSC-150")), OR(C("CSC-102"), AND({"type": "consent"}, first_year)))),
+    }
+    p = Orderer(trees, terms_elapsed=1).place("CSC-300")
+    assert not p.via_consent
+    assert (p.round, p.needs) == (3, {"CSC-101", "CSC-102", "CSC-150"})
