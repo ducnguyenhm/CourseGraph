@@ -11,12 +11,26 @@ Compose; a restart ends every demo session, which is fine for a demo.
 
 from __future__ import annotations
 
+import json
 import secrets
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
 from threading import Lock
 
 from app.services.planner import Placement
+
+# The demonstration logins, the file `scripts/seed.py` loads them from.
+DEMO_ACCOUNTS = Path(__file__).resolve().parents[2] / "data" / "demo_accounts.json"
+
+
+@lru_cache
+def demo_keys(path: Path = DEMO_ACCOUNTS) -> frozenset[str]:
+    """Logins owned by the demo fixture: the `advisor` and the `demo` and
+    `demo-2` students. Their passwords are printed on /login, so anyone can
+    be the demo advisor, and a real student must never become its advisee."""
+    return frozenset(a["key"] for a in json.loads(path.read_text())["accounts"])
 
 
 class Sessions:

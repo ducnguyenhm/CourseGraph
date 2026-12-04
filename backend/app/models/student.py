@@ -86,6 +86,10 @@ class Enrollment(Base):
     # For a course printed "X-or-Y" (REL 130: AH or GL), the Foundations area
     # the student wants it to count toward. NULL lets the engine choose.
     area_choice: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    # A course not in the catalog, as this student described it (title,
+    # credits, areas...): theirs alone, never the shared course_version.
+    # See app/services/own_courses.py.
+    details: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 
 class PlanItem(Base):

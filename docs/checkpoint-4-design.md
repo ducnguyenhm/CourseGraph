@@ -184,6 +184,31 @@ on-time and an at-risk advisee.
 
 The planner and graph were checked at 820px and 390px with no horizontal scroll.
 
+## 6. Deployment (2026-12)
+
+The site runs on Render, from `render.yaml`, for real DePauw students rather than graders
+only. That changed three things the local stack could leave loose.
+
+**Settings.** `ENVIRONMENT=production` makes the API refuse to start unless `SECRET_KEY`
+is a real 32+ character value, because the default is printed in this public repository
+and would let anyone forge a login. `DATABASE_URL` accepts Render's `postgres://` form, and
+`CORS_ORIGINS` names the one website allowed to call the API. The image runs one uvicorn
+process: demo sessions live in its memory (section 3), so a second process would not know
+them.
+
+**The demo advisor stays with the demo students** (migration 0010). Its password is public,
+so any real student it advised would have a public record. Sign-up no longer offers it
+and refuses it by name. It cannot ask a real student, and a real student can decline, but
+not accept, a request it sent earlier (`advising.Policy`, `demo` argument). Real advisors
+are created with `scripts/create_advisor.py`.
+
+**A student's own course stays theirs** (migration 0011). A course not in the catalog used to
+be described in the shared `course_version` row, so the first student's title, credits and
+areas became everyone's. The description now sits on the enrollment (`enrollment.details`,
+`services/own_courses.py`). The shared row is a neutral placeholder that no list, graph or
+catalog-wide count shows, and each student's audit counts their own description. Existing
+entries moved onto the enrollments that used them, unchanged.
+
 ## Demo script
 
 1. `/`, then **Try the demo**. The planner opens on the demo copy.
@@ -202,7 +227,10 @@ The planner and graph were checked at 820px and 390px with no horizontal scroll.
 
 ## Known limits
 
-- An advisor account cannot be created from the app, only from the seed fixture.
+- An advisor account cannot be created from the app, only from the seed fixture or, on a
+  deployed site, with `scripts/create_advisor.py` (see Deployment).
+- No password reset or email verification for students; an advisor's password is reset with
+  `scripts/create_advisor.py --reset-password`.
 - "Not historically offered in this term" is not checked: there is no offering data yet (a
   Future Enhancement in the proposal).
 - The planner assumes every course is offered every term, as the semester estimate does.
