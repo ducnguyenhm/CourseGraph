@@ -20,15 +20,17 @@ from app.models.student import Student
 from app.schemas.plan import LoginResponse
 from app.schemas.program import AdvisorOut, SignupRequest
 from app.services.auth import hash_password, make_token
+from app.services.demo import demo_keys
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 @router.get("/advisors", response_model=list[AdvisorOut])
 def advisors(session: Session = Depends(get_session)) -> list[AdvisorOut]:
-    """The advisors a new student can pick from."""
+    """The advisors a new student can pick from. Not the demo advisor:
+    its password is public, so its advisees' records would be too."""
     rows = session.scalars(select(Account).where(Account.role == "advisor").order_by(Account.name))
-    return [AdvisorOut(key=a.key, name=a.name) for a in rows]
+    return [AdvisorOut(key=a.key, name=a.name) for a in rows if a.key not in demo_keys()]
 
 
 @router.post("/signup", response_model=LoginResponse, status_code=201)
@@ -40,6 +42,9 @@ def signup(body: SignupRequest, session: Session = Depends(get_session)) -> Logi
     ):
         raise HTTPException(409, f"the login {body.key!r} is taken")
     advisor = None
+    if body.advisor in demo_keys():
+        # Answered like an unknown advisor: it is not one a student can pick.
+        raise HTTPException(422, f"no advisor {body.advisor!r}")
     if body.advisor:
         advisor = session.scalar(
             select(Account).where(Account.key == body.advisor, Account.role == "advisor")

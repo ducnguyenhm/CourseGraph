@@ -19,6 +19,7 @@ from app.models.student import Student
 from app.schemas.plan import AccountOut, LoginRequest, LoginResponse
 from app.services import advising
 from app.services.auth import make_token, read_token, verify_password
+from app.services.demo import demo_keys
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -54,7 +55,7 @@ def policy_for(session: Session, account: Account) -> advising.Policy:
             .join(AdvisorInvite, AdvisorInvite.advisor_id == Account.id)
             .where(AdvisorInvite.student_id == account.student_id)
         )
-        return advising.Policy({}, {a: {account.key} for a in asking})
+        return advising.Policy({}, {a: {account.key} for a in asking}, demo_keys())
     keys = session.scalars(
         select(Student.student_key)
         .join(AdvisorAssignment, AdvisorAssignment.student_id == Student.id)
@@ -65,7 +66,7 @@ def policy_for(session: Session, account: Account) -> advising.Policy:
         .join(AdvisorInvite, AdvisorInvite.student_id == Student.id)
         .where(AdvisorInvite.advisor_id == account.id)
     )
-    return advising.Policy({account.key: set(keys)}, {account.key: set(asked)})
+    return advising.Policy({account.key: set(keys)}, {account.key: set(asked)}, demo_keys())
 
 
 def as_actor(account: Account) -> advising.Account:
