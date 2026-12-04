@@ -3,16 +3,21 @@
 #
 # Two values are asked for when the Blueprint is created (sync: false),
 # because each service needs the other's public address:
-#   CORS_ORIGINS        on coursegraph-api: the web URL, https://coursegraph-web.onrender.com
-#   NEXT_PUBLIC_API_URL on coursegraph-web: the API URL, https://coursegraph-api.onrender.com
-# Render may add a suffix if a name is taken; use the URLs the dashboard shows,
-# then redeploy coursegraph-web (the API URL is built into its pages).
+#   CORS_ORIGINS        on coursegraph-api: the website's URL
+#   NEXT_PUBLIC_API_URL on coursegraph-web: the API's URL
+# Copy both from the dashboard (shown under each service's name), never guess:
+# onrender.com names are shared by everyone, so coursegraph-web.onrender.com
+# may be someone else's site and yours gets a suffix (coursegraph-web-x2ga).
+# Then redeploy coursegraph-web: the API URL is built into its pages.
 
 databases:
   - name: coursegraph-db
     databaseName: coursegraph
     user: coursegraph
-    postgresMajorVersion: "16"
+    # No postgresMajorVersion: Render creates new databases on its current
+    # default and refuses to downgrade one, so pinning "16" broke the sync
+    # against a database made on a newer version. The app uses nothing
+    # version-specific (local development runs 16).
     region: ohio
     # Real student records: a paid plan, which keeps daily backups. The free
     # plan expires after about a month.

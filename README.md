@@ -87,19 +87,21 @@ on the same network cannot reach a development stack.
 ## Deploying
 
 The site deploys to [Render](https://render.com) from `render.yaml` (a Blueprint): a
-Postgres 16 database, the API (built from `backend/Dockerfile`) and the website (Node 22).
+Postgres database, the API (built from `backend/Dockerfile`) and the website (Node 22).
 
 1. Merge into `main`. In Render: **New → Blueprint**, pick this repository and `main`.
 2. Render asks for two values, because each service needs the other's address:
 
    | service | variable | value |
    |---|---|---|
-   | `coursegraph-api` | `CORS_ORIGINS` | the website's URL, e.g. `https://coursegraph-web.onrender.com` |
-   | `coursegraph-web` | `NEXT_PUBLIC_API_URL` | the API's URL, e.g. `https://coursegraph-api.onrender.com` |
+   | `coursegraph-api` | `CORS_ORIGINS` | the website's URL, e.g. `https://coursegraph-web-x2ga.onrender.com` |
+   | `coursegraph-web` | `NEXT_PUBLIC_API_URL` | the API's URL, e.g. `https://coursegraph-api-x2ga.onrender.com` |
 
-   If a name was taken, Render adds a suffix. Copy the URLs the dashboard shows, then
-   **redeploy `coursegraph-web`**: the API URL is built into its pages, and a build
-   without it fails on purpose rather than ship pages that call `localhost`.
+   Copy both from the dashboard (shown under each service's name). Never guess them:
+   `onrender.com` names are shared by every Render user, so `coursegraph-web.onrender.com`
+   is someone else's site, and yours gets a suffix. Then **redeploy `coursegraph-web`**:
+   the API URL is built into its pages, and a build without it fails on purpose rather
+   than ship pages that call `localhost`. A wrong URL shows as "Failed to fetch" on login.
 3. On every start the API applies migrations and loads the catalog and the demo logins
    if the database is empty. Re-seeding replaces only the fixture students `demo` and
    `demo-2`; real records are never touched.
