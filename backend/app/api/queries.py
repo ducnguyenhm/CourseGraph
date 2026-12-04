@@ -10,6 +10,7 @@ from app.schemas.prereq import normalize_id, parse
 from app.services.evaluator import StudentFacts
 from app.services.programs import ProgramCourses, RequirementRow, program_courses
 from app.services.ordering import Orderer
+from app.services.own_courses import PLACEHOLDER, with_own_courses
 from app.services.requirements import CourseInfo, Engine, Record
 from app.services.planner import Planner
 from app.services.semesters import MAX_LOAD, current_term, starting_term, terms_elapsed
@@ -33,6 +34,10 @@ def versions_for(
         stmt = stmt.where(Course.subject == subject.upper())
     if not include_stubs:
         stmt = stmt.where(Course.stub.is_(False))
+    # Placeholders for student-described courses are not catalog courses:
+    # what they mean lives on each student's enrollment, so no list, graph
+    # or catalog-wide count should see them.
+    stmt = stmt.where(~CourseVersion.extra.contains(PLACEHOLDER))
     return list(session.scalars(stmt))
 
 
@@ -155,7 +160,10 @@ def student_engine(session: Session, student: Student, catalog_year: str) -> Eng
         (ids[e.course_id], e.status, e.competence, e.area_choice) for e in student.enrollments
     ]
     taken += [(ids[p.course_id], "planned", None) for p in student.plan_items]
-    catalog = course_infos(session, catalog_year)
+    catalog = with_own_courses(
+        course_infos(session, catalog_year),
+        ((ids[e.course_id], e.details) for e in student.enrollments if e.details),
+    )
     return Engine(Record.build(taken, catalog, all_equivalences(session)), catalog)
 
 

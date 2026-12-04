@@ -40,7 +40,15 @@ from app.schemas.program import (
     StudentUpdate,
 )
 from app.services.explore import explore
-from app.services.requirements import FOUNDATION_AREAS, Outcome, overlaps
+from app.services.own_courses import (
+    PLACEHOLDER,
+    Described,
+    details_from,
+    from_details,
+    is_placeholder,
+    placeholder_title,
+)
+from app.services.requirements import Outcome, overlaps
 from app.services.semesters import MAX_LOAD, current_term, estimate
 
 # Every route here is about one student's record, so each checks who is
@@ -71,17 +79,22 @@ def _version(session: Session, course_pk: int, year_id: int) -> CourseVersion | 
     )
 
 
-def _areas(v: CourseVersion | None) -> list[str]:
+def _described(v: CourseVersion | None, details: dict | None = None) -> Described | None:
+    """A course as one enrollment sees it: the student's own description
+    (`details`) of a course not in the catalog, else the catalog's."""
+    if details:
+        return from_details(details)
     if v is None:
-        return []
-    tags = set(v.attributes or []) | ({v.distribution} if v.distribution else set())
-    return sorted(tags & FOUNDATION_AREAS)
-
-
-def _competence_options(v: CourseVersion | None) -> list[str]:
-    if v is None:
-        return []
-    return sorted({*(v.competence_variants or []), *(v.attributes or [])} & {"W", "Q", "S"})
+        return None
+    credits = v.credits_max if v.credits_max is not None else v.credits_min
+    return Described(
+        title=v.title,
+        credits=float(credits) if credits is not None else None,
+        distribution=v.distribution,
+        attributes=list(v.attributes or []),
+        competence_variants=list(v.competence_variants or []),
+        own=is_placeholder(v.extra),
+    )
 
 
 @router.get("/{key}", response_model=StudentDetail)
@@ -95,22 +108,21 @@ def get_student(key: str, session: Session = Depends(get_session)) -> StudentDet
 
     def enrollment(e: Enrollment) -> EnrollmentOut:
         c = courses[e.course_id]
-        v = _version(session, c.id, student.catalog_year_id)
-        credits = v.credits_max if v and v.credits_max is not None else (v.credits_min if v else None)
+        d = _described(_version(session, c.id, student.catalog_year_id), e.details)
         return EnrollmentOut(
             id=e.id,
             course_id=c.course_id,
             label=c.course_id.replace("-", " "),
-            title=v.title if v else "",
-            credits=float(credits) if credits is not None else None,
+            title=d.title if d else "",
+            credits=d.credits if d else None,
             term=e.term,
             status=e.status,
             grade=e.grade,
             competence=e.competence,
-            competence_options=_competence_options(v),
-            areas=_areas(v),
+            competence_options=d.competence_options if d else [],
+            areas=d.areas if d else [],
             area_choice=e.area_choice,
-            added_by_student=bool(v and (v.extra or {}).get("added_by") == "student"),
+            added_by_student=bool(d and d.own),
             counts_as=counts_as.get(c.course_id, []),
         )
 
@@ -206,12 +218,14 @@ def check_terms(student: Student) -> None:
             raise HTTPException(422, f"{a} {ta} is after {b} {tb}")
 
 
-def _check_choices(v: CourseVersion | None, cid: str, competence: str | None, area: str | None) -> None:
-    if competence and competence not in _competence_options(v):
+def _check_choices(d: Described | None, cid: str, competence: str | None, area: str | None) -> None:
+    options = d.competence_options if d else []
+    areas = d.areas if d else []
+    if competence and competence not in options:
         raise HTTPException(422, f"{cid} is not offered with {competence} competence")
-    if area and area not in _areas(v):
+    if area and area not in areas:
         raise HTTPException(
-            422, f"{cid} does not carry {area}; its areas are {', '.join(_areas(v)) or 'none'}"
+            422, f"{cid} does not carry {area}; its areas are {', '.join(areas) or 'none'}"
         )
 
 
@@ -223,8 +237,9 @@ def add_enrollment(
     session: Session = Depends(get_session),
 ) -> StudentDetail:
     """Add a course taken or in progress. A course the catalog does not have
-    (most subjects outside CSC, MATH and ECON) needs `new_course`, and is
-    stored as a stub marked as entered by the student."""
+    (most subjects outside CSC, MATH and ECON) needs `new_course`. Its
+    description is kept on this enrollment only; the shared course row is a
+    neutral placeholder, so one student's entry never becomes another's."""
     try:
         cid = normalize_id(body.course_id)
     except ValueError as exc:
@@ -232,7 +247,11 @@ def add_enrollment(
     course = session.scalar(select(Course).where(Course.course_id == cid))
     version = _version(session, course.id, student.catalog_year_id) if course else None
 
-    if version is None and not (course and course.retired):
+    details = None
+    # Another student's placeholder is not a catalog entry: this student
+    # describes the course too.
+    in_catalog = version is not None and not is_placeholder(version.extra)
+    if not in_catalog and not (course and course.retired):
         if body.new_course is None:
             raise HTTPException(
                 422, f"{cid} is not in the catalog; describe it with new_course"
@@ -243,25 +262,26 @@ def add_enrollment(
             course = Course(course_id=cid, subject=subject, number=int(number), stub=True)
             session.add(course)
             session.flush()
-        areas = list(dict.fromkeys(nc.areas))
-        version = CourseVersion(
-            course_id=course.id,
-            catalog_year_id=student.catalog_year_id,
-            title=nc.title,
-            credits_min=nc.credits,
-            credits_max=nc.credits,
-            # First area as the distribution, any "-or-" alternative as an
-            # attribute: the same encoding the curated fixtures use.
-            distribution=areas[0] if areas else None,
-            attributes=areas[1:] + list(nc.attributes),
-            competence_variants=sorted(set(nc.competence_variants) | ({body.competence} if body.competence else set())),
-            prereq_expr=parse(None).model_dump(exclude_none=True),
-            extra={"added_by": "student"},
+        if version is None:
+            version = CourseVersion(
+                course_id=course.id,
+                catalog_year_id=student.catalog_year_id,
+                title=placeholder_title(cid),
+                credits_min=None,
+                credits_max=None,
+                distribution=None,
+                attributes=[],
+                competence_variants=[],
+                prereq_expr=parse(None).model_dump(exclude_none=True),
+                extra=dict(PLACEHOLDER),
+            )
+            session.add(version)
+            session.flush()
+        details = details_from(
+            nc.title, nc.credits, nc.areas, nc.attributes, nc.competence_variants, body.competence
         )
-        session.add(version)
-        session.flush()
 
-    _check_choices(version, cid, body.competence, body.area_choice)
+    _check_choices(_described(version, details), cid, body.competence, body.area_choice)
     if any(e.course_id == course.id and e.term == body.term for e in student.enrollments):
         raise HTTPException(409, f"{cid} is already on the record for {body.term}")
     student.enrollments.append(
@@ -272,6 +292,7 @@ def add_enrollment(
             grade=body.grade,
             competence=body.competence,
             area_choice=body.area_choice,
+            details=details,
         )
     )
     # A course now on the record no longer belongs in the plan.
@@ -301,7 +322,7 @@ def update_enrollment(
     changes = body.model_dump(exclude_unset=True)
     course = session.get(Course, e.course_id)
     _check_choices(
-        _version(session, e.course_id, student.catalog_year_id),
+        _described(_version(session, e.course_id, student.catalog_year_id), e.details),
         course.course_id,
         changes.get("competence"),
         changes.get("area_choice"),
@@ -462,12 +483,17 @@ ESTIMATE_NOTE = (
 
 
 def _titles(session: Session, student: Student) -> dict[str, str]:
-    return {
+    titles = {
         v.course.course_id: v.title
         for v in session.scalars(
             select(CourseVersion).where(CourseVersion.catalog_year_id == student.catalog_year_id)
         )
     }
+    # The student's own descriptions over the neutral placeholders.
+    for e in student.enrollments:
+        if e.details:
+            titles[session.get(Course, e.course_id).course_id] = e.details["title"]
+    return titles
 
 
 def _need(n, titles: dict[str, str]) -> NeedOut:
