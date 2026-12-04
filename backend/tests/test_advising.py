@@ -244,3 +244,40 @@ def test_advisor_removes_an_advisee(world):
     # Removed students can be asked again.
     policy.invite(smith, "s2", STUDENTS)
     assert policy.invites(smith) == ["s2"]
+
+
+# -- the public demo advisor (deployment, 2026-12) -----------------------------
+# Its password is printed on /login, so whoever it advises has a public record.
+
+DEMO = {"advisor", "demo", "demo-2"}
+
+
+def test_demo_logins_come_from_the_fixture():
+    from app.services.demo import demo_keys
+
+    assert demo_keys() == DEMO
+
+
+def test_demo_advisor_cannot_ask_a_real_student():
+    policy = Policy({"advisor": {"demo"}}, demo=DEMO)
+    with pytest.raises(Forbidden, match="demo students"):
+        policy.invite(Account("advisor", "advisor"), "real-student", {"demo", "demo-2", "real-student"})
+    # Its own demo students are fine, and the walkthrough is unchanged.
+    policy.invite(Account("advisor", "advisor"), "demo-2", {"demo", "demo-2", "real-student"})
+    assert policy.invites(Account("advisor", "advisor")) == ["demo-2"]
+
+
+def test_real_student_can_decline_but_not_accept_the_demo_advisor():
+    """An invite sent before the rule existed: the student can still say no."""
+    real = Account("real-student", "student")
+    policy = Policy({}, {"advisor": {"real-student"}}, demo=DEMO)
+    with pytest.raises(Forbidden, match="demo students"):
+        policy.answer_invite(real, "advisor", accept=True)
+    assert policy.answer_invite(real, "advisor", accept=False) is False
+    assert not policy.can_view(Account("advisor", "advisor"), "real-student")
+
+
+def test_real_advisors_are_not_limited():
+    policy = Policy({}, demo=DEMO)
+    policy.invite(Account("adv-smith", "advisor"), "real-student", {"real-student"})
+    assert policy.answer_invite(Account("real-student", "student"), "adv-smith", accept=True) is True

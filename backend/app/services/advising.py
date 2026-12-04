@@ -53,14 +53,22 @@ class Policy:
         self,
         assignments: dict[str, Iterable[str]],
         invites: dict[str, Iterable[str]] | None = None,
+        demo: Iterable[str] = (),
     ):
         """assignments: advisor key -> the student keys they advise.
         invites: advisor key -> the students they asked, still unanswered.
+        demo: the demonstration logins, whose passwords are public. A demo
+        advisor may advise demo students only: anyone can log in as it, so
+        a real student it advised would have a public record.
 
         The methods that change who advises whom change these in place; the
         API stores the same change."""
         self.assignments = {a: set(s) for a, s in assignments.items()}
         self.pending = {a: set(s) for a, s in (invites or {}).items()}
+        self.demo = frozenset(demo)
+
+    def _public_advisor(self, advisor_key: str, student_key: str) -> bool:
+        return advisor_key in self.demo and student_key not in self.demo
 
     def advisees(self, account: Account) -> list[str]:
         if account.role != "advisor":
@@ -82,6 +90,8 @@ class Policy:
         self._advisor(account)
         if student_key not in set(students):
             raise ValueError(f"no student login {student_key!r}")
+        if self._public_advisor(account.key, student_key):
+            raise Forbidden("a demonstration advisor advises only the demo students")
         if student_key in self.assignments.get(account.key, ()):
             raise ValueError(f"{student_key} is already your advisee")
         if student_key in self.pending.get(account.key, ()):
@@ -105,6 +115,9 @@ class Policy:
             raise Forbidden("only the student asked answers a request")
         if account.key not in self.pending.get(advisor_key, ()):
             raise ValueError(f"no request from {advisor_key}")
+        # Declining is always allowed; only a yes would open the record.
+        if accept and self._public_advisor(advisor_key, account.key):
+            raise Forbidden("a demonstration advisor advises only the demo students")
         self.pending[advisor_key].discard(account.key)
         if accept:
             self.assignments.setdefault(advisor_key, set()).add(account.key)
