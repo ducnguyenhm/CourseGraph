@@ -6,3 +6,16 @@ __pycache__/
 node_modules/
 .next/
 .DS_Store
+*.tsbuildinfo
+
+# Browser-check output from the Playwright MCP (page snapshots, console logs)
+.playwright-mcp/
+
+# The user's own database dump; never committed (CLAUDE.md)
+docs/demo-db.sql
+
+# Local agent and editor tool setup
+.cmux/
+.codex/
+.mcp.json
+.claude/settings.local.json
